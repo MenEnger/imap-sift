@@ -44,6 +44,30 @@ Replace the example with a [custom classifier](#bring-your-own-classifier), or [
 
 Follow the [update procedure](infra/aws/README.md#updates-and-rollback) to deploy with the schedule disabled, switch to `quarantine`, and enable polling every ten minutes after verification. With no existing state for the mailbox ID, the first quarantine invocation initializes the cursor for newly arriving messages. Existing state causes polling to resume from its saved position.
 
+## Agent skills
+
+Use the included skills with a coding agent to check your mail environment, adapt imap-sift, or build and evaluate your own classifier. Each skill describes the inputs to provide, the workflow, and the expected deliverables.
+
+| Skill | What you provide | What you get |
+| --- | --- | --- |
+| [`imap-sift-check-server`](skills/imap-sift-check-server/SKILL.md) | Mail provider or hostname, port and intended operation | A compatibility checklist with documented and observed capabilities, blockers, and unverified behavior |
+| [`imap-sift-plan-adaptation`](skills/imap-sift-plan-adaptation/SKILL.md) | Server capabilities or desired runtime, such as native MOVE | A targeted change plan, affected code, compatibility concerns and verification steps |
+| [`imap-sift-integrate-classifier`](skills/imap-sift-integrate-classifier/SKILL.md) | Classifier code, model or API contract, runtime constraints, or desired rules | A classifier adapter, synthetic test results and an optional deployment ZIP |
+| [`imap-sift-build-model`](skills/imap-sift-build-model/SKILL.md) | Confirmed labeled messages, dataset characteristics, compute and error constraints | A recommended model design and, when data is available, a reproducible trained candidate and manifest |
+| [`imap-sift-label-eml`](skills/imap-sift-label-eml/SKILL.md) | A private EML export and labeling scope | Sample manifests, local review databases and aggregate human-labeling progress |
+| [`imap-sift-assist-labeling`](skills/imap-sift-assist-labeling/SKILL.md) | Private EML manifests, a local model, and review preferences | Draft labels, a local review flow, prioritized audit samples and confirmation progress |
+| [`imap-sift-evaluate-classifier`](skills/imap-sift-evaluate-classifier/SKILL.md) | A classifier, independently labeled EML, and evaluation objectives | Confusion counts, decision coverage, comparisons and threshold calibration results when applicable |
+
+The canonical skill folders are in [`skills/`](skills/). Per-skill symbolic links in `.agents/skills/` and `.claude/skills/` make the same sources available in a checkout to agents that discover those directories, including Codex, GitHub Copilot, and Claude Code. Open the repository in your agent and invoke the desired skill (for example, `$imap-sift-check-server` in Codex or `/imap-sift-check-server` in Claude Code), or describe your task. Keep user mail and credentials private throughout these workflows.
+
+For use from another project, install individual skills with a recent [GitHub CLI](https://cli.github.com/manual/gh_skill_install). Keep an imap-sift checkout available for the skill to consult.
+
+```sh
+gh skill install MenEnger/imap-sift imap-sift-check-server --agent codex --scope project
+```
+
+Use `--agent claude-code` or `--agent github-copilot` for the corresponding agent. Substitute any skill name from the table; use `--all` in place of an individual name to install the entire set. If your imap-sift checkout contains plain-text link placeholders because symbolic links are unsupported, use `--scope user` to install into your agent's user-level skills directory without colliding with the checkout's placeholders. Start or reload your agent after installation as needed.
+
 ## Core and infrastructure
 
 - [`sift/`](sift/) contains the portable classifier, IMAP operations, polling workflow, and quarantine state logic. It uses the Python standard library.
