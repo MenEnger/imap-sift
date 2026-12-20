@@ -4,7 +4,7 @@
 
 ## Deployment package and worker contract
 
-The template uses `dist/worker.zip` relative to its directory (`infra/aws/dist/worker.zip` from the repository root). This path is excluded from Git. Use [build_worker.py](build_worker.py) to package the explicitly allowed files. Keep EMLs, review databases, credentials, training jobs, and caches outside the ZIP.
+The template uses `dist/worker.zip` relative to its directory (`infra/aws/dist/worker.zip` from the repository root). This path is excluded from Git. Use [build_worker.py](../../tools/build_worker.py) to package the explicitly allowed files. Keep EMLs, review databases, credentials, training jobs, and caches outside the ZIP.
 
 | Path in the ZIP | Contract |
 | --- | --- |
@@ -50,8 +50,8 @@ py=local/.venv-aws/bin/python
 "$py" -m pip install -r requirements-review.txt -r requirements-train.txt
 tmp=$(mktemp -d)
 "$py" -m unittest discover -s tests -p 'test_aws*.py' &&
-  "$py" -m infra.aws.build_worker synthetic "$tmp/model" &&
-  "$py" -m infra.aws.build_worker package "$tmp/model" --output "$tmp/worker.zip"
+  "$py" -m tools.build_worker synthetic "$tmp/model" &&
+  "$py" -m tools.build_worker package "$tmp/model" --output "$tmp/worker.zip"
 ```
 
 [test_aws_model.py](../../tests/test_aws_model.py) compares synthetic-message features and scores with independent scikit-learn calculations and the existing STRUCTURED preprocessing. It extracts the ZIP and invokes `worker.handler` without training dependencies, using mocked SSM and IMAP. [test_aws_worker.py](../../tests/test_aws_worker.py) uses in-memory IMAP and DynamoDB transports to test read-only mode, restoration, duplicate executions, lost responses, inconclusive classifications, and subsequent processing.
@@ -64,7 +64,7 @@ Set `$MODEL_DIR` to a new private directory excluded from Git, and use a new `$M
 
 ```sh
 py=local/.venv-aws/bin/python
-"$py" -m infra.aws.build_worker train "$MODEL_DIR" \
+"$py" -m tools.build_worker train "$MODEL_DIR" \
   --model-id "$MODEL_ID" --threshold "$THRESHOLD" --expected-count "$TRAIN_COUNT" \
   --batch "$MANIFEST_1" "$REVIEWS_1" "$REVIEW_MODEL_1" \
   --batch "$MANIFEST_2" "$REVIEWS_2" "$REVIEW_MODEL_2" \
@@ -77,7 +77,7 @@ Training uses the fixed inference preprocessing and checks every input against [
 After evaluating and selecting the model, construct the deployment ZIP for SAM at `infra/aws/dist/worker.zip`. Packaging runs locally. Check the expanded size, compressed size, and ZIP hash before deployment.
 
 ```sh
-"$py" -m infra.aws.build_worker package "$MODEL_DIR"
+"$py" -m tools.build_worker package "$MODEL_DIR"
 ```
 
 ## Package a custom classifier
@@ -89,7 +89,7 @@ Define a `load_classifier()` function in a reviewed Python source file that retu
 The [keep-all example](../../examples/keep_all_classifier.py) demonstrates custom packaging.
 
 ```sh
-python3.15 -m infra.aws.build_worker package-classifier examples/keep_all_classifier.py \
+python3.15 -m tools.build_worker package-classifier examples/keep_all_classifier.py \
   --output local/keep-all-example.zip
 ```
 

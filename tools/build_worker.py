@@ -13,10 +13,10 @@ from tempfile import NamedTemporaryFile
 import warnings
 from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
 
-from .sift import model
-from .sift.features import STRUCTURED, extract
+from infra.aws.sift import model
+from infra.aws.sift.features import STRUCTURED, extract
 
-ROOT = Path(__file__).parent
+AWS_ROOT = Path(__file__).resolve().parents[1] / "infra" / "aws"
 SOURCE_FILES = (
     "worker.py", "sift/__init__.py", "sift/features.py", "sift/model.py",
     "sift/classifier.py", "sift/mailbox.py", "sift/ledger.py", "sift/poll.py",
@@ -136,7 +136,7 @@ def package_classifier(source: Path, output: Path):
 
 
 def package_files(bundle, output):
-    payload = [(name, (ROOT / name).read_bytes()) for name in SOURCE_FILES]
+    payload = [(name, (AWS_ROOT / name).read_bytes()) for name in SOURCE_FILES]
     size = sum(len(data) for _, data in payload + bundle)
     if size >= 250 * 1024 * 1024:
         raise ValueError("package too large")
@@ -167,10 +167,10 @@ def main():
     synthetic.add_argument("directory", type=Path)
     build = commands.add_parser("package")
     build.add_argument("directory", type=Path)
-    build.add_argument("--output", type=Path, default=ROOT / "dist" / "worker.zip")
+    build.add_argument("--output", type=Path, default=AWS_ROOT / "dist" / "worker.zip")
     custom = commands.add_parser("package-classifier")
     custom.add_argument("source", type=Path)
-    custom.add_argument("--output", type=Path, default=ROOT / "dist" / "worker.zip")
+    custom.add_argument("--output", type=Path, default=AWS_ROOT / "dist" / "worker.zip")
     args = cli.parse_args()
     os.umask(0o077)
     try:

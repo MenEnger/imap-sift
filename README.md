@@ -28,12 +28,12 @@ The Lambda worker and the local tools use Python 3.15.
 Implement the [SpamClassifier](infra/aws/sift/classifier.py) interface. It receives raw EML bytes and returns `Classification(is_spam, score)`. The score is optional. The worker records the classifier's version identifier (`model_id`) and its decisions in the logs.
 
 - The [keep-all example](examples/keep_all_classifier.py) demonstrates the smallest possible integration.
-- The [NB-SVM implementation](infra/aws/sift/model.py) and [training and ZIP builder](infra/aws/build_worker.py) provide an example of building a model from your own labeled email. Personal model weights and thresholds are managed outside Git. Evaluate your model and choose its threshold yourself.
+- The [NB-SVM implementation](infra/aws/sift/model.py) and [training and ZIP builder](tools/build_worker.py) provide an example of building a model from your own labeled email. Personal model weights and thresholds are managed outside Git. Evaluate your model and choose its threshold yourself.
 
 You can package a custom classifier in a single Python source file with a `load_classifier()` function. The example uses only the standard library.
 
 ```sh
-python3.15 -m infra.aws.build_worker package-classifier examples/keep_all_classifier.py \
+python3.15 -m tools.build_worker package-classifier examples/keep_all_classifier.py \
   --output local/keep-all-example.zip
 ```
 

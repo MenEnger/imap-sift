@@ -13,9 +13,9 @@ from tempfile import TemporaryDirectory
 import unittest
 from zipfile import ZipFile
 
-from infra.aws import build_worker as build
 from infra.aws.sift.features import extract
 from infra.aws.sift.model import FILES, Model, ngrams
+from tools import build_worker as build
 from tools import pilot_review as pilot
 
 
@@ -186,7 +186,7 @@ mail.return_value.logout.assert_called_once()
         self.assertEqual(json.loads(result.stdout.splitlines()[-1])["processed"], 1)
         self.assertNotIn("secret", result.stdout + result.stderr)
 
-        example = build.ROOT.parent.parent / "examples" / "keep_all_classifier.py"
+        example = Path(__file__).resolve().parents[1] / "examples" / "keep_all_classifier.py"
         output = self.root / "custom.zip"
         build.package_classifier(example, output)
         with ZipFile(output) as bundle:
