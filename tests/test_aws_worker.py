@@ -2,6 +2,7 @@
 
 from collections import Counter
 from contextlib import redirect_stdout
+from copy import deepcopy
 from datetime import datetime, timezone
 from hashlib import sha256
 import imaplib
@@ -18,11 +19,12 @@ import unittest
 from unittest.mock import Mock, patch
 
 from infra.aws import worker
-from infra.aws.sift.classifier import Classification, UnclassifiableMessage
-from infra.aws.sift.ledger import Dynamo, Ledger
-from infra.aws.sift.mailbox import DEST, INBOX, MAX_BYTES, FetchFailed, Folder, ImapConnectFailed, Mailbox, UnsafeMailbox
-from infra.aws.sift.model import Model
-from infra.aws.sift.poll import MAX_MESSAGES, Pause, Poll
+from infra.aws.dynamo import Dynamo
+from sift.classifier import Classification, UnclassifiableMessage
+from sift.ledger import Ledger, StateStore
+from sift.mailbox import DEST, INBOX, MAX_BYTES, FetchFailed, Folder, ImapConnectFailed, Mailbox, UnsafeMailbox
+from sift.model import Model
+from sift.poll import MAX_MESSAGES, Pause, Poll
 
 RAW = b"Subject: fictional-private\r\n\r\nzzzz"
 UID = 300001
@@ -184,10 +186,75 @@ class WorkerTest(unittest.TestCase):
         self.assertIsNone(self.ddb.item)
         self.assertIn("would_quarantine", self.output.getvalue())
 
+    def test_quarantine_with_a_non_aws_state_store(self):
+        class MemoryStore(StateStore):
+            def __init__(self):
+                self.row = None
+                self.phases = []
+
+            def read(self):
+                return deepcopy(self.row)
+
+            def commit(self, row, expected):
+                actual = None if self.row is None else self.row["revision"]
+                if actual != expected:
+                    raise ValueError("revision conflict")
+                self.row = deepcopy(row)
+                self.phases.append(row.get("pending", {}).get("state"))
+
+        store = MemoryStore()
+        self.db = store
+        with patch("sift.poll.time.time", return_value=100):
+            self.start()
+            self.poll()
+        self.assertIsNone(self.ddb.item)
+        self.assertEqual(self.imap.writes(), {"COPY": 1, "STORE": 1, "EXPUNGE": 1})
+        self.assertEqual(store.phases, [None, "copy_pending", "copy_pending", "copy_verified",
+                                        "store_pending", "expunge_pending", None])
+        self.assertEqual(store.read()["lastUid"], UID)
+        self.assertNotIn("pending", store.read())
+
+    def test_state_store_requires_both_methods(self):
+        class MissingRead(StateStore):
+            def commit(self, row, expected):
+                pass
+
+        class MissingCommit(StateStore):
+            def read(self):
+                return None
+
+        for store in (MissingRead, MissingCommit):
+            with self.subTest(store=store), self.assertRaises(TypeError):
+                store()
+        self.assertFalse(self.imap.writes())
+
+    def test_state_store_must_confirm_commit_before_imap_writes(self):
+        class ResultStore(StateStore):
+            def __init__(self, row, result):
+                self.row = row
+                self.result = result
+
+            def read(self):
+                return deepcopy(self.row)
+
+            def commit(self, row, expected):
+                return self.result
+
+        self.start()
+        initial = self.db.read()
+        for row in (None, initial):
+            for result in (False, True):
+                with self.subTest(initialized=row is not None, result=result):
+                    store = ResultStore(row, result)
+                    client = Mailbox(self.imap, True, lambda: None)
+                    with self.assertRaisesRegex(ValueError, "state commit must return None"):
+                        Poll(client, MODEL, store).run()
+                    self.assertFalse(self.imap.writes())
+
     def test_message_timings_cover_the_classification_fetch_once(self):
         self.start()
-        with (patch("infra.aws.sift.mailbox.perf_counter_ns", side_effect=[0, 12_500_000]) as body_clock,
-              patch("infra.aws.sift.poll.time.perf_counter_ns", side_effect=[15_000_000, 18_250_000])):
+        with (patch("sift.mailbox.perf_counter_ns", side_effect=[0, 12_500_000]) as body_clock,
+              patch("sift.poll.time.perf_counter_ns", side_effect=[15_000_000, 18_250_000])):
             self.poll()
         timings = [line for line in self.logs() if line.get("event") == "message_timings"]
         self.assertEqual(timings, [{"event": "message_timings", "body_fetch_ms": 12.5, "classify_ms": 3.25}])
@@ -459,16 +526,16 @@ class WorkerTest(unittest.TestCase):
 
     def test_restored_old_mail_is_kept_and_fresh_identical_mail_is_scored(self):
         start = 1797130800  # 12:00 JST on the synthetic test day.
-        with patch("infra.aws.sift.poll.time.time", return_value=start):
+        with patch("sift.poll.time.time", return_value=start):
             self.poll()
         self.imap.add(internaldate="13-Dec-2026 12:04:00 +0900")
-        with patch("infra.aws.sift.poll.time.time", return_value=start + 600):
+        with patch("sift.poll.time.time", return_value=start + 600):
             self.poll()
         raw, _ = self.imap.messages[DEST].pop(900001)
         self.imap.add(raw + b"changed", internaldate=self.imap.dates[DEST].pop(900001))
         # A new delivery exactly at the preceding cutoff should still be scored.
         self.imap.add(raw, internaldate="13-Dec-2026 03:10:00 +0000")
-        with patch("infra.aws.sift.poll.time.time", return_value=start + 1200):
+        with patch("sift.poll.time.time", return_value=start + 1200):
             self.poll()
         kept = self.events()[-2]
         self.assertEqual((kept["result"], kept["code"]), ("keep", "older_than_scan"))
@@ -480,18 +547,18 @@ class WorkerTest(unittest.TestCase):
 
     def test_inbox_restore_before_scan_cutoff_advances_can_be_quarantined_again(self):
         start = 1797130800
-        with patch("infra.aws.sift.poll.time.time", return_value=start):
+        with patch("sift.poll.time.time", return_value=start):
             self.poll()
         self.imap.add(internaldate="13-Dec-2026 12:04:00 +0900")
         for _ in range(MAX_MESSAGES):
             self.imap.add(b"Subject: normal\r\n\r\nhello",
                           internaldate="13-Dec-2026 12:04:00 +0900")
-        with patch("infra.aws.sift.poll.time.time", return_value=start + 600):
+        with patch("sift.poll.time.time", return_value=start + 600):
             self.poll()
         self.assertEqual(self.db.read()["scanStartedAt"], start)
         raw, _ = self.imap.messages[DEST].pop(900001)
         self.imap.add(raw, internaldate=self.imap.dates[DEST].pop(900001))
-        with patch("infra.aws.sift.poll.time.time", return_value=start + 1200):
+        with patch("sift.poll.time.time", return_value=start + 1200):
             self.poll()
         self.assertEqual(self.imap.writes(), {"COPY": 2, "STORE": 2, "EXPUNGE": 2})
 
@@ -509,11 +576,11 @@ class WorkerTest(unittest.TestCase):
 
     def test_delivery_during_poll_is_scored_on_the_next_poll(self):
         start = 1797130800  # 12:00 JST on the synthetic test day.
-        with patch("infra.aws.sift.poll.time.time", return_value=start):
+        with patch("sift.poll.time.time", return_value=start):
             self.poll()
         self.imap.add(b"Subject: normal\r\n\r\nhello", internaldate="13-Dec-2026 12:05:00 +0900")
         original_uid_command = self.imap.uid
-        with patch("infra.aws.sift.poll.time.time", return_value=start + 600) as clock:
+        with patch("sift.poll.time.time", return_value=start + 600) as clock:
             def command_with_delivery(command, key, *args):
                 result = original_uid_command(command, key, *args)
                 if command == "SEARCH":
@@ -525,7 +592,7 @@ class WorkerTest(unittest.TestCase):
                 self.poll()
         state = self.db.read()
         self.assertEqual((state["lastUid"], state["scanStartedAt"]), (UID, start + 600))
-        with patch("infra.aws.sift.poll.time.time", return_value=start + 1200):
+        with patch("sift.poll.time.time", return_value=start + 1200):
             self.poll()
         self.assertEqual(self.events()[-1]["result"], "quarantined")
 
@@ -666,22 +733,22 @@ class WorkerTest(unittest.TestCase):
                 self.assertEqual(self.events()[-1]["result"], "quarantined")
 
     def test_count_time_and_empty_numeric_range(self):
-        with patch("infra.aws.sift.poll.time.time", return_value=100):
+        with patch("sift.poll.time.time", return_value=100):
             self.poll()
         self.imap.next[INBOX] += 1001
         for i in range(MAX_MESSAGES + 1):
             self.imap.add(b"short")
-        with patch("infra.aws.sift.poll.time.time", return_value=700):
+        with patch("sift.poll.time.time", return_value=700):
             self.poll()
         self.assertEqual(self.db.read()["lastUid"], UID + 999)
         self.assertEqual(self.db.read()["scanStartedAt"], 100)
         self.poll(check=Mock(side_effect=Pause()))
         self.assertEqual(self.db.read()["lastUid"], UID + 999)
-        with patch("infra.aws.sift.poll.time.time", return_value=1300):
+        with patch("sift.poll.time.time", return_value=1300):
             self.poll()
         self.assertEqual(self.db.read()["lastUid"], UID + 1000 + MAX_MESSAGES)
         self.assertEqual(self.db.read()["scanStartedAt"], 100)
-        with patch("infra.aws.sift.poll.time.time", return_value=1900):
+        with patch("sift.poll.time.time", return_value=1900):
             self.poll()
         self.assertEqual(self.db.read()["lastUid"], UID + 1001 + MAX_MESSAGES)
         self.assertEqual(self.db.read()["scanStartedAt"], 1900)
@@ -693,7 +760,7 @@ class WorkerTest(unittest.TestCase):
             self.assertNotIn(secret, self.output.getvalue())
 
     def test_ssl_uidplus_and_fixed_server(self):
-        with patch("infra.aws.sift.mailbox.ImapSSL") as connect:
+        with patch("sift.mailbox.ImapSSL") as connect:
             client = connect.return_value
             client.login.return_value = "OK", []
             client.capability.return_value = "OK", [b"IMAP4rev1"]
@@ -755,7 +822,7 @@ class WorkerTest(unittest.TestCase):
                 modules = {"boto3": boto3, "botocore": Mock(), "botocore.config": Mock()}
                 with (patch.dict(os.environ, env), patch.dict(sys.modules, modules),
                       patch.object(Model, "load", return_value=MODEL) as load,
-                      patch("infra.aws.sift.mailbox.ImapSSL") as connect):
+                      patch("sift.mailbox.ImapSSL") as connect):
                     connect.return_value.login.return_value = "OK", []
                     provider_error = RuntimeError("fictional-private")
                     if expected == "model_load_failed":
@@ -901,12 +968,12 @@ class WorkerTest(unittest.TestCase):
 
     def test_docomo_legacy_retry_checks_time_and_never_retries_twice(self):
         failure = ImapConnectFailed("imap_tls_failed", "legacy_renegotiation_disabled")
-        with patch("infra.aws.sift.mailbox.ImapSSL", side_effect=failure) as connect:
+        with patch("sift.mailbox.ImapSSL", side_effect=failure) as connect:
             with self.assertRaises(ImapConnectFailed):
                 Mailbox.connect("dummy-user", "dummy-password", False, lambda: None, host="imap.spmode.ne.jp")
             self.assertEqual([c.args for c in connect.call_args_list], [("imap.spmode.ne.jp", 993)] * 2)
         check_time = Mock(side_effect=[None, Pause()])
-        with patch("infra.aws.sift.mailbox.ImapSSL", side_effect=failure) as connect:
+        with patch("sift.mailbox.ImapSSL", side_effect=failure) as connect:
             with self.assertRaises(Pause):
                 Mailbox.connect("dummy-user", "dummy-password", False, check_time, host="imap.spmode.ne.jp")
             self.assertEqual(connect.call_count, 1)
@@ -914,7 +981,7 @@ class WorkerTest(unittest.TestCase):
 
     def test_generic_imap_endpoint_uses_strict_tls_and_never_retries_with_legacy(self):
         host, port = "imap.example.test", 1993
-        with patch("infra.aws.sift.mailbox.ImapSSL") as connect:
+        with patch("sift.mailbox.ImapSSL") as connect:
             connect.return_value.login.return_value = "OK", []
             Mailbox.connect("dummy-user", "dummy-password", False, lambda: None, host=host, port=port)
             self.assertEqual(connect.call_args.args, (host, port))
@@ -923,7 +990,7 @@ class WorkerTest(unittest.TestCase):
             self.assertTrue(context.check_hostname)
             self.assertFalse(context.options & ssl.OP_LEGACY_SERVER_CONNECT)
         failure = ImapConnectFailed("imap_tls_failed", "legacy_renegotiation_disabled")
-        with patch("infra.aws.sift.mailbox.ImapSSL", side_effect=failure) as connect:
+        with patch("sift.mailbox.ImapSSL", side_effect=failure) as connect:
             with self.assertRaises(ImapConnectFailed):
                 Mailbox.connect("dummy-user", "dummy-password", False, lambda: None, host=host, port=port)
             self.assertEqual(connect.call_count, 1)

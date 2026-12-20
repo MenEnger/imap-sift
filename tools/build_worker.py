@@ -13,14 +13,22 @@ from tempfile import NamedTemporaryFile
 import warnings
 from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
 
-from infra.aws.sift import model
-from infra.aws.sift.features import STRUCTURED, extract
+from sift import model
+from sift.features import STRUCTURED, extract
 
-AWS_ROOT = Path(__file__).resolve().parents[1] / "infra" / "aws"
-SOURCE_FILES = (
-    "worker.py", "sift/__init__.py", "sift/features.py", "sift/model.py",
-    "sift/classifier.py", "sift/mailbox.py", "sift/ledger.py", "sift/poll.py",
-)
+REPO_ROOT = Path(__file__).resolve().parents[1]
+AWS_ROOT = REPO_ROOT / "infra" / "aws"
+SOURCE_FILES = {
+    "worker.py": AWS_ROOT / "worker.py",
+    "dynamo.py": AWS_ROOT / "dynamo.py",
+    "sift/__init__.py": REPO_ROOT / "sift" / "__init__.py",
+    "sift/features.py": REPO_ROOT / "sift" / "features.py",
+    "sift/model.py": REPO_ROOT / "sift" / "model.py",
+    "sift/classifier.py": REPO_ROOT / "sift" / "classifier.py",
+    "sift/mailbox.py": REPO_ROOT / "sift" / "mailbox.py",
+    "sift/ledger.py": REPO_ROOT / "sift" / "ledger.py",
+    "sift/poll.py": REPO_ROOT / "sift" / "poll.py",
+}
 SYNTHETIC_THRESHOLD = 0.0
 
 
@@ -136,7 +144,7 @@ def package_classifier(source: Path, output: Path):
 
 
 def package_files(bundle, output):
-    payload = [(name, (AWS_ROOT / name).read_bytes()) for name in SOURCE_FILES]
+    payload = [(name, path.read_bytes()) for name, path in SOURCE_FILES.items()]
     size = sum(len(data) for _, data in payload + bundle)
     if size >= 250 * 1024 * 1024:
         raise ValueError("package too large")

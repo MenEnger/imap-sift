@@ -7,7 +7,7 @@ import time
 from uuid import uuid4
 
 from .classifier import Classification, MODEL_ID, SpamClassifier, UnclassifiableMessage, finite, validate_classifier
-from .ledger import Ledger, PENDING
+from .ledger import Ledger, PENDING, StateStore
 from .mailbox import DEST, INBOX, FetchFailed, Rejected, Unclear, UnclearDate, UnsafeMailbox
 
 MAX_MESSAGES = 10
@@ -49,12 +49,12 @@ def audit(item):
 
 
 class Poll:
-    def __init__(self, mailbox, model: SpamClassifier, db=None):
+    def __init__(self, mailbox, model: SpamClassifier, store: StateStore | None = None):
         self.mail = mailbox
         self.model_id = validate_classifier(model)
         self.model = model
-        # No DynamoDB operations in trial mode, including cursor initialization.
-        self.ledger = Ledger(db) if db is not None else None
+        # No state-store operations in read-only mode, including cursor initialization.
+        self.ledger = Ledger(store) if store is not None else None
         if mailbox.writable != (self.ledger is not None):
             raise UnsafeMailbox
         self.count = 0

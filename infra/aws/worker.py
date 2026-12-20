@@ -10,18 +10,16 @@ import re
 from time import perf_counter_ns
 import warnings
 
+import sift
+from sift.classifier import validate_classifier
+from sift.mailbox import ImapConnectFailed, ImapLoginFailed, Mailbox, SPMODE_IMAP_ENDPOINT
+from sift.model import Model, unique
+from sift.poll import Pause, Poll
+
 if __package__:
-    from .sift.classifier import validate_classifier
-    from .sift.ledger import Dynamo, MAILBOX_ID, MAILBOX_ID_PATTERN
-    from .sift.mailbox import ImapConnectFailed, ImapLoginFailed, Mailbox, SPMODE_IMAP_ENDPOINT
-    from .sift.model import Model, unique
-    from .sift.poll import Pause, Poll
+    from .dynamo import Dynamo, MAILBOX_ID, MAILBOX_ID_PATTERN
 else:  # Lambda imports worker.py from the ZIP root.
-    from sift.classifier import validate_classifier
-    from sift.ledger import Dynamo, MAILBOX_ID, MAILBOX_ID_PATTERN
-    from sift.mailbox import ImapConnectFailed, ImapLoginFailed, Mailbox, SPMODE_IMAP_ENDPOINT
-    from sift.model import Model, unique
-    from sift.poll import Pause, Poll
+    from dynamo import Dynamo, MAILBOX_ID, MAILBOX_ID_PATTERN
 
 
 def valid_credential_value(value):
@@ -87,8 +85,8 @@ def startup_timings():
 
 def load_classifier():
     root = Path(__file__).parent
-    if (root / "sift" / "custom_classifier.py").is_file():
-        module = import_module(f"{__package__ + '.' if __package__ else ''}sift.custom_classifier")
+    if Path(sift.__file__).with_name("custom_classifier.py").is_file():
+        module = import_module("sift.custom_classifier")
         classifier = module.load_classifier()
     else:
         classifier = Model.load(root / "model")
@@ -128,12 +126,12 @@ def execute(event, context):
         with startup_stage("credentials_invalid"):
             user, password = credentials(response["Parameter"], path, host, port, mailbox_id)
         writable = mode == "quarantine"
-        db = Dynamo(client("dynamodb", config=config), table, mailbox_id) if writable else None
+        store = Dynamo(client("dynamodb", config=config), table, mailbox_id) if writable else None
 
         with measure(timings, "imap_connect_login_ms"):
             mail = Mailbox.connect(user, password, writable, check_time, host=host, port=port)
     try:
-        Poll(mail, model, db).run()
+        Poll(mail, model, store).run()
     finally:
         mail.logout()
 

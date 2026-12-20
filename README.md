@@ -13,7 +13,17 @@ imap-sift is an experimental toolkit for quarantining spam in an IMAP mailbox us
 - Quarantine starts with new arrivals after the first poll. Messages restored to the inbox are skipped if their preserved `INTERNALDATE` is older than the scan cutoff. Restoring a message while the cutoff has not advanced can result in another quarantine. Use a regular folder other than the inbox to keep the message outside the scan.
 - The AWS SAM example supports a single mailbox in a region of your choice. It defaults to read-only mode with the schedule disabled.
 
-Use this toolkit as a starting point and adapt the code to your own mail server and use case. The supplied quarantine workflow uses `UID COPY`, verifies the destination, then uses `UID STORE` and `UID EXPUNGE`. If you prefer to use `UID MOVE`, first check whether your target server advertises the `MOVE` capability, then customize the [IMAP adapter](infra/aws/sift/mailbox.py) and [quarantine workflow](infra/aws/sift/poll.py), including interruption recovery. Validate your customized workflow with test messages before enabling quarantine.
+Use this toolkit as a starting point and adapt the code to your own mail server and use case. The supplied quarantine workflow uses `UID COPY`, verifies the destination, then uses `UID STORE` and `UID EXPUNGE`. If you prefer to use `UID MOVE`, first check whether your target server advertises the `MOVE` capability, then customize the [IMAP adapter](sift/mailbox.py) and [quarantine workflow](sift/poll.py), including interruption recovery. Validate your customized workflow with test messages before enabling quarantine.
+
+## Core and infrastructure
+
+- [`sift/`](sift/) contains the portable classifier, IMAP operations, polling workflow, and quarantine state logic. It uses the Python standard library.
+- [`infra/aws/`](infra/aws/) contains the Lambda entry point, DynamoDB state-store adapter, and AWS SAM template. The Lambda entry point handles AWS service clients, IMAP credential retrieval, and the invocation time budget.
+- [`tools/`](tools/) contains local utilities, including the deployment ZIP builder.
+
+To run on another platform, supply your own entry point and implement the [StateStore](sift/ledger.py) protocol with `read()` and `commit(row, expected)`. The store must provide durable per-mailbox state, consistent reads, and atomic conditional writes against the expected revision. Return `None` only after the write is confirmed, and raise on conflicts or an unconfirmed write so the next poll reads the latest state. The read-only workflow can run without a state store. The classifier interface, IMAP adapter, and polling workflow can be reused with the new entry point.
+
+Allow at most one active poll per mailbox, including retries and manual runs. Use a scheduler or lock that prevents overlapping polls and concurrent IMAP writes.
 
 ## AWS architecture
 
@@ -25,10 +35,10 @@ The Lambda worker and the local tools use Python 3.15.
 
 ## Bring your own classifier
 
-Implement the [SpamClassifier](infra/aws/sift/classifier.py) interface. It receives raw EML bytes and returns `Classification(is_spam, score)`. The score is optional. The worker records the classifier's version identifier (`model_id`) and its decisions in the logs.
+Implement the [SpamClassifier](sift/classifier.py) interface. It receives raw EML bytes and returns `Classification(is_spam, score)`. The score is optional. The worker records the classifier's version identifier (`model_id`) and its decisions in the logs.
 
 - The [keep-all example](examples/keep_all_classifier.py) demonstrates the smallest possible integration.
-- The [NB-SVM implementation](infra/aws/sift/model.py) and [training and ZIP builder](tools/build_worker.py) provide an example of building a model from your own labeled email. Personal model weights and thresholds are managed outside Git. Evaluate your model and choose its threshold yourself.
+- The [NB-SVM implementation](sift/model.py) and [training and ZIP builder](tools/build_worker.py) provide an example of building a model from your own labeled email. Personal model weights and thresholds are managed outside Git. Evaluate your model and choose its threshold yourself.
 
 You can package a custom classifier in a single Python source file with a `load_classifier()` function. The example uses only the standard library.
 

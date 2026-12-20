@@ -1,13 +1,32 @@
-"""One DynamoDB item holds the cursor and the current quarantine operation."""
+"""Durable cursor and quarantine progress for a single mailbox."""
 
+from abc import abstractmethod
 import re
+from typing import Protocol
 
 from .classifier import MODEL_ID, finite
 from .mailbox import MAX_UID, number
 
-MAILBOX_ID = "spmode_mail"
-MAILBOX_ID_PATTERN = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9_.-]{0,47}")
 PENDING = {"copy_pending", "copy_verified", "store_pending", "expunge_pending"}
+
+
+class StateStore(Protocol):
+    """Durable state for one mailbox, with atomic revision checks."""
+
+    @abstractmethod
+    def read(self) -> dict | None:
+        """Read the latest committed state, or None before initialization."""
+        raise NotImplementedError
+
+    @abstractmethod
+    def commit(self, row: dict, expected: int | None) -> None:
+        """Persist the entire state only if its current revision matches expected.
+
+        None as the expected revision requires the state to be absent. Return
+        None only after the write is confirmed. Raise on a conflict or an
+        unconfirmed write so that the next poll reads the state again.
+        """
+        raise NotImplementedError
 
 
 def validate_pending(record):
@@ -30,69 +49,16 @@ def validate_pending(record):
         raise ValueError("invalid pending copy conflict")
 
 
-def attributes(row):
-    result = {}
-    for key, value in row.items():
-        if isinstance(value, str):
-            result[key] = {"S": value}
-        elif type(value) is int:
-            result[key] = {"N": str(value)}
-        elif isinstance(value, dict):
-            result[key] = {"M": attributes(value)}
-        else:
-            raise ValueError("bad attribute")
-    return result
-
-
-def decode(row):
-    result = {}
-    for key, value in row.items():
-        if "S" in value:
-            result[key] = value["S"]
-        elif "N" in value:
-            result[key] = int(value["N"])
-        else:
-            result[key] = decode(value["M"])
-    return result
-
-
-class Dynamo:
-    def __init__(self, client, table, mailbox_id=MAILBOX_ID):
-        if not MAILBOX_ID_PATTERN.fullmatch(mailbox_id):
-            raise ValueError("invalid mailbox ID")
-        self.client = client
-        self.table = table
-        self.mailbox_id = mailbox_id
-
-    def read(self):
-        response = self.client.get_item(TableName=self.table, ConsistentRead=True,
-                                        Key=attributes(dict(mailboxId=self.mailbox_id)))
-        if "Item" not in response:
-            return None
-        return decode({key: value for key, value in response["Item"].items() if key != "mailboxId"})
-
-    def commit(self, row, expected):
-        put = dict(TableName=self.table, Item=attributes({**row, "mailboxId": self.mailbox_id}))
-        if expected is None:
-            put["ConditionExpression"] = "attribute_not_exists(mailboxId)"
-        else:
-            put["ConditionExpression"] = "#rev = :rev"
-            put["ExpressionAttributeNames"] = {"#rev": "revision"}
-            put["ExpressionAttributeValues"] = attributes({":rev": expected})
-        self.client.put_item(**put)
-
-
 class Ledger:
-    def __init__(self, db):
-        self.db = db
-        self.state = db.read()
+    def __init__(self, store: StateStore):
+        self.store = store
+        self.state = store.read()
 
     def start(self, inbox, scan_started_at):
         if self.state is None:
             row = dict(uidValidity=inbox.generation, lastUid=inbox.next_uid - 1,
                        scanStartedAt=scan_started_at, revision=1)
-            self.db.commit(row, None)
-            self.state = row
+            self._persist(row, None)
             return True
         if (self.state["uidValidity"] != inbox.generation
                 or not 0 <= self.state["lastUid"] < inbox.next_uid <= MAX_UID):
@@ -116,11 +82,15 @@ class Ledger:
         if self.active() != expected:
             raise ValueError("stale progress")
 
+    def _persist(self, row, expected):
+        if self.store.commit(row, expected) is not None:
+            raise ValueError("state commit must return None")
+        self.state = row
+
     def _commit(self, row):
         rev = self.state["revision"]
         row["revision"] = rev + 1
-        self.db.commit(row, rev)
-        self.state = row
+        self._persist(row, rev)
 
     def save_pending(self, uid, record, phase, **extra):
         """Store progress before each remote write."""

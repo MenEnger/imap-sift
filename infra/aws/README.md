@@ -9,7 +9,8 @@ The template uses `dist/worker.zip` relative to its directory (`infra/aws/dist/w
 | Path in the ZIP | Contract |
 | --- | --- |
 | `worker.py` | [Python 3.15 on Amazon Linux 2023](https://docs.aws.amazon.com/lambda/latest/dg/lambda-runtimes.html), arm64 (AWS Graviton). Uses the [boto3 and botocore provided by Lambda](https://docs.aws.amazon.com/lambda/latest/dg/python-package.html). The handler receives an empty JSON object as a trigger. Connection settings and mode are fixed by deployment configuration. |
-| `sift/*.py` | Classifier interface, feature extraction, NB-SVM inference, IMAP operations, and state management. |
+| `dynamo.py` | DynamoDB implementation of the state-store protocol with strongly consistent reads and conditional writes. |
+| `sift/*.py` | Portable classifier interface, feature extraction, NB-SVM inference, IMAP operations, and quarantine state logic from the repository's top-level `sift/` package. |
 | `model/nbsvm.json` | User-supplied inference data, included in NB-SVM packages. |
 | `model/manifest.json` | NB-SVM `model_id`, `preprocessing_version`, dependency versions, `threshold`, and model file `sha256`. A score strictly greater than the threshold is a quarantine candidate. Equality is kept. |
 | `sift/custom_classifier.py` | User-supplied Python source included in custom-classifier packages. |
@@ -82,7 +83,7 @@ After evaluating and selecting the model, construct the deployment ZIP for SAM a
 
 ## Package a custom classifier
 
-Implement [SpamClassifier](sift/classifier.py) with a `model_id` free of personal information and a `classify(raw_email: bytes)` method. The identifier may contain 1–48 characters, beginning with an alphanumeric character, followed by alphanumeric characters, underscores, dots, or hyphens. Update it with each version. Return `Classification(is_spam, score)` with a Boolean decision and an optional finite numeric score. Raise `UnclassifiableMessage` when the message cannot be analyzed, allowing the worker to record an unscored result. Implementation errors or invalid return values leave the current UID unresolved for retry on a later invocation.
+Implement [SpamClassifier](../../sift/classifier.py) with a `model_id` free of personal information and a `classify(raw_email: bytes)` method. The identifier may contain 1–48 characters, beginning with an alphanumeric character, followed by alphanumeric characters, underscores, dots, or hyphens. Update it with each version. Return `Classification(is_spam, score)` with a Boolean decision and an optional finite numeric score. Raise `UnclassifiableMessage` when the message cannot be analyzed, allowing the worker to record an unscored result. Implementation errors or invalid return values leave the current UID unresolved for retry on a later invocation.
 
 Define a `load_classifier()` function in a reviewed Python source file that returns the classifier. The file is packaged as `sift/custom_classifier.py`, allowing `from .classifier import Classification`. The builder includes that file and the allowlisted worker sources. Extend the packaging process for classifiers requiring additional libraries or model artifacts. A custom classifier receives raw message bytes. Review its handling of network access, standard output, and dependencies.
 
@@ -106,6 +107,8 @@ After evaluating your real classifier, package it at `infra/aws/dist/worker.zip`
 - An inconclusive operation produces `needs_review` and the worker continues with subsequent messages. After logging the result, a conditional update advances `lastUid` and clears `pending`. Group duplicate recovery logs by `auditId` and `result`. Treat review-required outcomes separately from successful quarantine. Restore quarantined email by moving it to a regular folder in your mail client. Messages restored to `INBOX` are skipped if the server preserves their internal date and the cutoff is newer. A partial or interrupted batch, an equal timestamp, or a server that changes the internal date can cause another quarantine. Moving the message to a regular folder outside `INBOX` keeps it outside the scan.
 
 ## DynamoDB state schema
+
+The AWS adapter in [dynamo.py](dynamo.py) implements the portable [StateStore](../../sift/ledger.py) protocol. The polling and quarantine logic only uses that protocol to read or atomically replace the state for a mailbox.
 
 The `imap-sift-mailbox-state` table has one item per mailbox, with `mailboxId` as its string partition key and no sort key. Each item holds the current cursor and, only during a quarantine operation, a single `pending` map. The following values are fictional examples.
 

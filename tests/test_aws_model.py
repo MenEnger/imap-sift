@@ -13,8 +13,8 @@ from tempfile import TemporaryDirectory
 import unittest
 from zipfile import ZipFile
 
-from infra.aws.sift.features import extract
-from infra.aws.sift.model import FILES, Model, ngrams
+from sift.features import extract
+from sift.model import FILES, Model, ngrams
 from tools import build_worker as build
 from tools import pilot_review as pilot
 
