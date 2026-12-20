@@ -28,6 +28,7 @@ from sift.poll import MAX_MESSAGES, Pause, Poll
 
 RAW = b"Subject: fictional-private\r\n\r\nzzzz"
 UID = 300001
+TEST_MAILBOX_ID = "example-mailbox"
 MODEL = Model("synthetic-v1", 0.5, 0.0, dict(sender={}, subject={}, body={"zz": 1.0}, header_link={}))
 
 
@@ -39,12 +40,12 @@ class FakeDynamo:
 
     def get_item(self, TableName, ConsistentRead, Key):
         assert TableName == "local" and ConsistentRead
-        assert Key == {"mailboxId": {"S": "spmode_mail"}}
+        assert Key == {"mailboxId": {"S": TEST_MAILBOX_ID}}
         return {"Item": self.item} if self.item is not None else {}
 
     def put_item(self, TableName, Item, ConditionExpression, **condition):
         assert TableName == "local"
-        assert Item["mailboxId"] == {"S": "spmode_mail"}
+        assert Item["mailboxId"] == {"S": TEST_MAILBOX_ID}
         assert set(Item) <= {"mailboxId", "uidValidity", "lastUid", "scanStartedAt", "revision", "pending"}
         if ConditionExpression == "attribute_not_exists(mailboxId)":
             if self.item is not None:
@@ -156,7 +157,7 @@ class WorkerTest(unittest.TestCase):
     def setUp(self):
         self.imap = FakeIMAP()
         self.ddb = FakeDynamo()
-        self.db = Dynamo(self.ddb, "local")
+        self.db = Dynamo(self.ddb, "local", TEST_MAILBOX_ID)
         self.output = io.StringIO()
         redir = redirect_stdout(self.output)
         redir.__enter__()
@@ -321,14 +322,17 @@ class WorkerTest(unittest.TestCase):
         self.assertEqual(self.db.read()["lastUid"], UID - 1)
         self.assertEqual(self.imap.writes(), {})
 
-    def test_alternative_mailbox_id_controls_state_key(self):
+    def test_explicit_mailbox_id_controls_state_key(self):
         client = Mock()
         client.get_item.return_value = {}
-        store = Dynamo(client, "local", "example-mailbox")
+        with self.assertRaises(TypeError):
+            Dynamo(client, "local")
+        self.assertEqual(client.mock_calls, [])
+        store = Dynamo(client, "local", "another-mailbox")
         self.assertIsNone(store.read())
-        self.assertEqual(client.get_item.call_args.kwargs["Key"], {"mailboxId": {"S": "example-mailbox"}})
+        self.assertEqual(client.get_item.call_args.kwargs["Key"], {"mailboxId": {"S": "another-mailbox"}})
         store.commit({"revision": 1}, None)
-        self.assertEqual(client.put_item.call_args.kwargs["Item"]["mailboxId"], {"S": "example-mailbox"})
+        self.assertEqual(client.put_item.call_args.kwargs["Item"]["mailboxId"], {"S": "another-mailbox"})
 
     def test_initial_cursor_excludes_existing_and_duplicate_delivery(self):
         self.imap.add()
@@ -351,7 +355,7 @@ class WorkerTest(unittest.TestCase):
         for command in ("COPY", "STORE", "EXPUNGE"):
             with self.subTest(command=command):
                 self.imap, self.ddb = FakeIMAP(), FakeDynamo()
-                self.db = Dynamo(self.ddb, "local")
+                self.db = Dynamo(self.ddb, "local", TEST_MAILBOX_ID)
                 self.start()
                 self.imap.interrupt = command, "after"
                 with self.assertRaises(TimeoutError):
@@ -389,7 +393,7 @@ class WorkerTest(unittest.TestCase):
         for key, value in cases:
             with self.subTest(key=key):
                 self.imap, self.ddb = FakeIMAP(), FakeDynamo()
-                self.db = Dynamo(self.ddb, "local")
+                self.db = Dynamo(self.ddb, "local", TEST_MAILBOX_ID)
                 self.start()
                 self.imap.interrupt = ("COPY", "after")
                 with self.assertRaises(TimeoutError):
@@ -405,7 +409,7 @@ class WorkerTest(unittest.TestCase):
         for command in ("COPY", "STORE", "EXPUNGE"):
             with self.subTest(command=command):
                 self.imap, self.ddb = FakeIMAP(), FakeDynamo()
-                self.db = Dynamo(self.ddb, "local")
+                self.db = Dynamo(self.ddb, "local", TEST_MAILBOX_ID)
                 self.start()
                 self.imap.add(b"Subject: meeting\r\n\r\nhello")
                 self.imap.interrupt = command, "before"
@@ -471,7 +475,7 @@ class WorkerTest(unittest.TestCase):
         for stage in ("COPY", "STORE", "EXPUNGE"):
             with self.subTest(stage=stage):
                 self.imap, self.ddb = FakeIMAP(), FakeDynamo()
-                self.db = Dynamo(self.ddb, "local")
+                self.db = Dynamo(self.ddb, "local", TEST_MAILBOX_ID)
                 self.start()
                 self.imap.after[stage] = lambda: self.imap.messages[DEST].clear()
                 self.poll()
@@ -484,7 +488,7 @@ class WorkerTest(unittest.TestCase):
         for folder in (INBOX, DEST):
             with self.subTest(folder=folder):
                 self.imap, self.ddb = FakeIMAP(), FakeDynamo()
-                self.db = Dynamo(self.ddb, "local")
+                self.db = Dynamo(self.ddb, "local", TEST_MAILBOX_ID)
                 self.start()
 
                 def mark():
@@ -499,7 +503,7 @@ class WorkerTest(unittest.TestCase):
         for change in ("generation", "content"):
             with self.subTest(change=change):
                 self.imap, self.ddb = FakeIMAP(), FakeDynamo()
-                self.db = Dynamo(self.ddb, "local")
+                self.db = Dynamo(self.ddb, "local", TEST_MAILBOX_ID)
                 self.start()
 
                 def mutate():
@@ -623,7 +627,7 @@ class WorkerTest(unittest.TestCase):
                               (None, "imap_fetch_rejected")):
             with self.subTest(code=code):
                 self.imap, self.ddb = FakeIMAP(), FakeDynamo()
-                self.db = Dynamo(self.ddb, "local")
+                self.db = Dynamo(self.ddb, "local", TEST_MAILBOX_ID)
                 self.start()
                 original_uid_command = self.imap.uid
 
@@ -649,7 +653,7 @@ class WorkerTest(unittest.TestCase):
         for phase in ("copy_pending", "copy_verified", "finish"):
             with self.subTest(phase=phase):
                 self.imap, self.ddb = FakeIMAP(), FakeDynamo()
-                self.db = Dynamo(self.ddb, "local")
+                self.db = Dynamo(self.ddb, "local", TEST_MAILBOX_ID)
                 self.start()
                 self.ddb.fail_after = phase
                 with self.assertRaises(TimeoutError):
@@ -704,7 +708,7 @@ class WorkerTest(unittest.TestCase):
         for command, phase_at_fetch, retained_phase, writes_before_pause in cases:
             with self.subTest(command=command):
                 self.imap, self.ddb = FakeIMAP(), FakeDynamo()
-                self.db = Dynamo(self.ddb, "local")
+                self.db = Dynamo(self.ddb, "local", TEST_MAILBOX_ID)
                 self.start()
                 low_time = False
                 real_fetch = Mailbox.fetch

@@ -4,7 +4,6 @@ import re
 
 from sift.ledger import StateStore
 
-MAILBOX_ID = "spmode_mail"
 MAILBOX_ID_PATTERN = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9_.-]{0,47}")
 
 
@@ -35,7 +34,7 @@ def decode(row):
 
 
 class Dynamo(StateStore):
-    def __init__(self, client, table, mailbox_id=MAILBOX_ID):
+    def __init__(self, client, table, mailbox_id):
         if not MAILBOX_ID_PATTERN.fullmatch(mailbox_id):
             raise ValueError("invalid mailbox ID")
         self.client = client

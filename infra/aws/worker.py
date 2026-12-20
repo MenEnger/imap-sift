@@ -17,9 +17,11 @@ from sift.model import Model, unique
 from sift.poll import Pause, Poll
 
 if __package__:
-    from .dynamo import Dynamo, MAILBOX_ID, MAILBOX_ID_PATTERN
+    from .dynamo import Dynamo, MAILBOX_ID_PATTERN
 else:  # Lambda imports worker.py from the ZIP root.
-    from dynamo import Dynamo, MAILBOX_ID, MAILBOX_ID_PATTERN
+    from dynamo import Dynamo, MAILBOX_ID_PATTERN
+
+LEGACY_SPMODE_MAILBOX_ID = "spmode_mail"
 
 
 def valid_credential_value(value):
@@ -39,7 +41,7 @@ def credentials(parameter, path, host, port, mailbox_id):
     fields = {"username", "password"}
     if set(pair) == fields:
         # Keep compatibility only with the original sp-mode deployment.
-        if (host, port, mailbox_id) != (*SPMODE_IMAP_ENDPOINT, MAILBOX_ID):
+        if (host, port, mailbox_id) != (*SPMODE_IMAP_ENDPOINT, LEGACY_SPMODE_MAILBOX_ID):
             raise ValueError
     elif set(pair) == fields | {"host", "port", "mailbox_id"}:
         if (not valid_imap_host(pair["host"]) or type(pair["port"]) is not int
