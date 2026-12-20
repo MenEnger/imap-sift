@@ -15,6 +15,35 @@ imap-sift is an experimental toolkit for quarantining spam in an IMAP mailbox us
 
 Use this toolkit as a starting point and adapt the code to your own mail server and use case. The supplied quarantine workflow uses `UID COPY`, verifies the destination, then uses `UID STORE` and `UID EXPUNGE`. If you prefer to use `UID MOVE`, first check whether your target server advertises the `MOVE` capability, then customize the [IMAP adapter](sift/mailbox.py) and [quarantine workflow](sift/poll.py), including interruption recovery. Validate your customized workflow with test messages before enabling quarantine.
 
+## Quick start
+
+### 1. Try the example locally
+
+Install Python 3.15 and run the following from a terminal. The [keep-all classifier](examples/keep_all_classifier.py) keeps every message, making it a starting point for connecting to a test mailbox. It uses the Python standard library.
+
+```sh
+git clone https://github.com/MenEnger/imap-sift.git
+cd imap-sift
+python3.15 -m unittest discover -s tests -p 'test_aws_worker.py'
+python3.15 -m tools.build_worker package-classifier examples/keep_all_classifier.py
+```
+
+The tests use simulated transports and fictional messages. The builder creates `infra/aws/dist/worker.zip` and prints its size and SHA-256 hash. Keep the ZIP locally and use a fresh output path when rebuilding.
+
+### 2. Set up AWS for a read-only trial
+
+If you want to use the provided AWS deployment, install the AWS CLI v2 and AWS SAM CLI, select your AWS account and region, and prepare an IMAP test mailbox containing fictional messages.
+
+1. [Register the IMAP credentials](infra/aws/README.md#register-imap-credentials) in AWS Systems Manager Parameter Store as a SecureString.
+2. [Create and review the SAM change set](infra/aws/README.md#aws-deployment-and-stopping-the-schedule), then deploy with `WorkerMode=read_only` and `ScheduleState=DISABLED`.
+3. [Invoke the worker once and inspect the logs](infra/aws/README.md#verify-a-read-only-deployment). Check that the example reports `keep` decisions for the test messages and a successful poll.
+
+### 3. Use your own classifier and enable quarantine
+
+Replace the example with a [custom classifier](#bring-your-own-classifier), or [train and export an NB-SVM model](infra/aws/README.md#export-and-package-an-evaluated-nb-svm-model) from your labeled messages. Evaluate it separately before deployment. Save the deployed ZIP at a new private path for rollback, then place the evaluated replacement at `infra/aws/dist/worker.zip`. Check that your server supports `UIDPLUS`, create the top-level `imap-sift` folder, and verify read-only operation with the selected classifier.
+
+Follow the [update procedure](infra/aws/README.md#updates-and-rollback) to deploy with the schedule disabled, switch to `quarantine`, and enable polling every ten minutes after verification. With no existing state for the mailbox ID, the first quarantine invocation initializes the cursor for newly arriving messages. Existing state causes polling to resume from its saved position.
+
 ## Core and infrastructure
 
 - [`sift/`](sift/) contains the portable classifier, IMAP operations, polling workflow, and quarantine state logic. It uses the Python standard library.
@@ -40,11 +69,11 @@ Implement the [SpamClassifier](sift/classifier.py) interface. It receives raw EM
 - The [keep-all example](examples/keep_all_classifier.py) demonstrates the smallest possible integration.
 - The [NB-SVM implementation](sift/model.py) and [training and ZIP builder](tools/build_worker.py) provide an example of building a model from your own labeled email. Personal model weights and thresholds are managed outside Git. Evaluate your model and choose its threshold yourself.
 
-You can package a custom classifier in a single Python source file with a `load_classifier()` function. The example uses only the standard library.
+You can package a custom classifier in a single Python source file with a `load_classifier()` function.
 
 ```sh
-python3.15 -m tools.build_worker package-classifier examples/keep_all_classifier.py \
-  --output local/keep-all-example.zip
+python3.15 -m tools.build_worker package-classifier /path/to/your_classifier.py \
+  --output local/my-classifier.zip
 ```
 
 See the [AWS configuration, validation, and deployment guide](infra/aws/README.md). Check server compatibility and read-only operation before enabling quarantine. Manage EML files, review databases, trained models, and secrets privately.

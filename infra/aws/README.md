@@ -31,9 +31,12 @@ To upgrade the original sp-mode deployment, retain `ImapHost=imap.spmode.ne.jp`,
 
 Register the parameter in Parameter Store before deploying. Supply its path to SAM. With `sam deploy --guided`, enter the parameter path and register the actual credentials separately through the AWS console.
 
-Activate the [local review environment](../../README.md) and start the [local JSON generator](../../tools/imap_credentials_app.py) from the repository root.
+Create or activate a local Python environment and start the [local JSON generator](../../tools/imap_credentials_app.py) from the repository root. The generator requires Streamlit and runs independently of the classifier and LM Studio.
 
 ```sh
+python3.15 -m venv local/.venv-credentials
+source local/.venv-credentials/bin/activate
+python -m pip install -r requirements-review.txt
 python -m streamlit run tools/imap_credentials_app.py --server.address=127.0.0.1 --browser.gatherUsageStats=false
 ```
 
@@ -194,6 +197,8 @@ Static validation covers template structure. Before a real release, separately v
 
 ## AWS deployment and stopping the schedule
 
+Prerequisites are an authenticated [AWS CLI v2](https://docs.aws.amazon.com/cli/latest/userguide/getting-started-install.html), [AWS SAM CLI](https://docs.aws.amazon.com/serverless-application-model/latest/developerguide/install-sam-cli.html), a reviewed ZIP at `infra/aws/dist/worker.zip`, and the SecureString registered in the selected region. The [quick start](../../README.md#quick-start) builds an example ZIP using the standard library.
+
 AWS resources have explicit names so they can be recognized in a shared account. Use `imap-sift` for the stack name and SAM deployment S3 prefix. The fixed names assume one stack per AWS account. Check for conflicts before deployment. IAM role names are account-wide.
 
 | Resource | AWS name |
@@ -205,13 +210,83 @@ AWS resources have explicit names so they can be recognized in a shared account.
 | Scheduler | Group `imap-sift`, schedule `imap-sift-poll` |
 
 1. **Before uploading**, confirm the AWS account, deployment region, resources, IAM permissions, ZIP contents, size and hash, storage destination, and estimated monthly cost. The function allocates 768 MiB, has a 120-second timeout, and runs outside a VPC. Check that at least 100 unreserved concurrency slots remain after allocating [reserved concurrency of one](https://docs.aws.amazon.com/lambda/latest/dg/configuration-concurrency.html). Estimate execution time, logs, table requests, parameter decryption, retries, and S3 storage and requests using approximately 4,320 invocations in a 30-day month at ten-minute intervals.
-2. After approving the upload, prepare a change set by running noninteractive `sam deploy` with `--template-file infra/aws/template.yaml`, `--region "$REGION"` (set your selected region), `--stack-name imap-sift`, `--capabilities CAPABILITY_NAMED_IAM`, `--resolve-s3`, `--s3-prefix imap-sift`, and `--no-execute-changeset`. Explicitly supply `ImapParameterName`, `ImapHost`, `ImapPort`, `MailboxId`, `WorkerMode`, and `ScheduleState` via `--parameter-overrides`. **SAM may create a managed bucket and upload the ZIP during this step.** Confirm the upload destination in advance. Start with synthetic artifacts to check the bucket's public-access restrictions, encryption, access, and retention. The worker execution role does not need S3 access. [sam deploy options](https://docs.aws.amazon.com/serverless-application-model/latest/developerguide/sam-cli-command-reference-sam-deploy.html) · [Named IAM roles](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-iam-role.html)
-3. Review the resources to be created or replaced and their permissions. For the initial deployment, use `ScheduleState=DISABLED` and `WorkerMode=read_only`. Compare the outputs `LiveAliasArn`, `ScheduleArn`, `StateTableName`, and `LogGroupName` with the actual version, alias, and asynchronous invocation configuration. The [Scheduler trust policy](https://docs.aws.amazon.com/scheduler/latest/UserGuide/cross-service-confused-deputy-prevention.html) is scoped to the same account and dedicated group.
-4. Verify quarantine and restoration with synthetic messages locally, then verify connectivity and retrieval in `read_only` mode on the intended account. Confirm the target, estimated cost, and intended mail operations, and obtain the necessary approval before enabling writes. With the schedule stopped, verify the `quarantine` version and configuration, then set `ScheduleState=ENABLED` to begin automatic quarantine. Scheduler uses one retry for delivery failures and an event age limit of 60 seconds. Lambda allows one retry for function errors and an asynchronous event age limit of 120 seconds. Other retry rules apply for throttling and service errors. [Scheduler asynchronous delivery](https://docs.aws.amazon.com/lambda/latest/dg/with-eventbridge-scheduler.html) · [Lambda asynchronous retries](https://docs.aws.amazon.com/lambda/latest/dg/invocation-async-error-handling.html)
+2. After approving the upload, prepare a change set using the commands below from the repository root. Replace the example region, hostname, port, mailbox ID, and parameter path with your intended settings. They must match the credential JSON and its Parameter Store location. **SAM may create a managed S3 bucket and upload the ZIP during this step.** Confirm the upload destination in advance. Start with synthetic artifacts to check the bucket's public-access restrictions, encryption, access, and retention. The worker execution role does not need S3 access. [sam deploy options](https://docs.aws.amazon.com/serverless-application-model/latest/developerguide/sam-cli-command-reference-sam-deploy.html) · [Named IAM roles](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-iam-role.html)
+
+   ```sh
+   REGION=us-west-2
+   IMAP_HOST=imap.example.test
+   IMAP_PORT=993
+   MAILBOX_ID=example-mailbox
+   IMAP_PARAMETER=/imap-sift/imap-credentials
+
+   aws sts get-caller-identity --region "$REGION"
+   ```
+
+   Confirm that the identity is for the intended AWS account before running this command in the same shell.
+
+   ```sh
+   sam deploy --template-file infra/aws/template.yaml \
+     --region "$REGION" --stack-name imap-sift \
+     --capabilities CAPABILITY_NAMED_IAM \
+     --resolve-s3 --s3-prefix imap-sift --no-execute-changeset \
+     --parameter-overrides \
+       "ParameterKey=ImapParameterName,ParameterValue=$IMAP_PARAMETER" \
+       "ParameterKey=ImapHost,ParameterValue=$IMAP_HOST" \
+       "ParameterKey=ImapPort,ParameterValue=$IMAP_PORT" \
+       "ParameterKey=MailboxId,ParameterValue=$MAILBOX_ID" \
+       ParameterKey=WorkerMode,ParameterValue=read_only \
+       ParameterKey=ScheduleState,ParameterValue=DISABLED
+   ```
+
+3. Copy the change set ARN from the SAM output. Examine the resources, their permissions, and the `read_only` and `DISABLED` parameter values before executing the change set. In this example, the AWS CLI commands are separated so that you can review the result of the first before running the others.
+
+   ```sh
+   CHANGE_SET_ARN='PASTE_CHANGE_SET_ARN_HERE'
+   aws cloudformation describe-change-set --change-set-name "$CHANGE_SET_ARN" --region "$REGION"
+   ```
+
+   After reviewing and accepting the proposed deployment, execute the change set for the new stack and wait for completion.
+
+   ```sh
+   aws cloudformation execute-change-set --change-set-name "$CHANGE_SET_ARN" --region "$REGION"
+   aws cloudformation wait stack-create-complete --stack-name imap-sift --region "$REGION"
+   ```
+
+   Compare the outputs `LiveAliasArn`, `ScheduleArn`, `StateTableName`, and `LogGroupName` with the actual version, alias, and asynchronous invocation configuration. The [Scheduler trust policy](https://docs.aws.amazon.com/scheduler/latest/UserGuide/cross-service-confused-deputy-prevention.html) is scoped to the same account and dedicated group.
+
+## Verify a read-only deployment
+
+Confirm that the `live` alias points to the `read_only` version and the Scheduler is disabled. The following commands use the region selected above. [`aws lambda get-function-configuration`](https://docs.aws.amazon.com/cli/latest/reference/lambda/get-function-configuration.html) · [`aws scheduler get-schedule`](https://docs.aws.amazon.com/cli/latest/reference/scheduler/get-schedule.html)
+
+```sh
+aws lambda get-function-configuration --function-name imap-sift-worker --qualifier live \
+  --region "$REGION" --query 'Environment.Variables.WORKER_MODE' --output text
+aws scheduler get-schedule --group-name imap-sift --name imap-sift-poll \
+  --region "$REGION" --query State --output text
+```
+
+Proceed only when these commands return `read_only` and `DISABLED`, respectively. Put a small fictional message in the test inbox and invoke the alias once. [`aws lambda invoke`](https://docs.aws.amazon.com/cli/latest/reference/lambda/invoke.html) · [`aws logs tail`](https://docs.aws.amazon.com/cli/latest/reference/logs/tail.html)
+
+```sh
+mkdir -p local
+aws lambda invoke --function-name imap-sift-worker --qualifier live \
+  --region "$REGION" --cli-read-timeout 130 \
+  --cli-binary-format raw-in-base64-out --payload '{}' \
+  local/read-only-result.json
+aws logs tail /aws/lambda/imap-sift-worker --region "$REGION" --since 10m
+```
+
+Look for `StatusCode=200` without `FunctionError`, then `startup_timings`, a `keep` decision for an eligible fictional message with the keep-all classifier, and a final `result=ok` in CloudWatch Logs. Allow a short time for logs to appear. An empty inbox may produce `processed=0`. Read-only polling leaves the inbox and the cursor unchanged.
+
+## Enable quarantine
+
+Verify quarantine and restoration with synthetic messages locally, then verify connectivity and retrieval in `read_only` mode on the intended account with the selected classifier. Create a selectable top-level `imap-sift` folder and check for `UIDPLUS` support. Confirm the target, estimated cost, and intended mail operations, and obtain the necessary approval before enabling writes. With the schedule stopped, follow the [update procedure](#updates-and-rollback) to publish the `quarantine` version and check its configuration. With no existing state for the mailbox ID, its first invocation initializes the cursor and subsequent invocations process new arrivals. With existing state, the first invocation resumes from its saved position and may quarantine messages. Once verified, set `ScheduleState=ENABLED` to begin automatic quarantine.
+
+Scheduler uses one retry for delivery failures and an event age limit of 60 seconds. Lambda allows one retry for function errors and an asynchronous event age limit of 120 seconds. Other retry rules apply for throttling and service errors. [Scheduler asynchronous delivery](https://docs.aws.amazon.com/lambda/latest/dg/with-eventbridge-scheduler.html) · [Lambda asynchronous retries](https://docs.aws.amazon.com/lambda/latest/dg/invocation-async-error-handling.html)
 
 ## Updates and rollback
 
-1. **Stop the Scheduler first.** Use the currently deployed ZIP, template, mode, and SSM parameter path. Create a change set with `ScheduleState=DISABLED` and verify that only `PollSchedule.State` changes before executing it.
+1. **Stop the Scheduler first.** If it is already disabled, verify its actual state and continue to step 2. Otherwise, use the currently deployed ZIP, template, mode, and SSM parameter path. Create a change set with `ScheduleState=DISABLED` and verify that only `PollSchedule.State` changes before executing it.
 2. **Wait for deliveries and remaining processing to finish.** Verify that the schedule is disabled. Allow existing asynchronous events, pending retries, and in-flight invocations to finish. Confirm the compatibility between persisted quarantine state and the new version. Pending quarantine operations resume according to their original decisions, so confirm that none remain before changing the classifier.
 3. **Deploy the new version while the schedule is stopped.** Apply the new ZIP and configuration with `ScheduleState=DISABLED`. Investigate unexpected table replacement before proceeding. Retaining the old table through deletion protection and Retain preserves its data, while the replacement would have separate state.
 4. **Enable only the Scheduler after verification.** Verify the deployed version, mode, SSM path, and behavior. Keep that ZIP and configuration fixed and set `ScheduleState=ENABLED`. Review that the change set modifies only `PollSchedule.State` before executing it.
