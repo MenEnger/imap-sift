@@ -1,0 +1,181 @@
+AWSTemplateFormatVersion: '2010-09-09'
+# Resolve parameter values before SAM computes the published version's logical ID.
+Transform:
+  - AWS::LanguageExtensions
+  - AWS::Serverless-2016-10-31
+Description: Single-mailbox IMAP polling. Supply a reviewed worker ZIP before packaging.
+
+Parameters:
+  ImapParameterName:
+    Type: String
+    Description: Path only (for example, /imap-sift/imap-credentials). The worker reads the existing Standard SecureString at runtime.
+    AllowedPattern: '(/[a-zA-Z0-9_.-]+){1,15}'
+  ImapHost:
+    Type: String
+    AllowedPattern: '[a-zA-Z0-9][a-zA-Z0-9.-]{0,252}'
+    Description: Explicit IMAP server hostname (for example, imap.spmode.ne.jp).
+  ImapPort:
+    Type: Number
+    Default: 993
+    MinValue: 1
+    MaxValue: 65535
+    Description: IMAP over TLS (implicit TLS) port.
+  MailboxId:
+    Type: String
+    AllowedPattern: '[a-zA-Z0-9][a-zA-Z0-9_.-]{0,47}'
+    Description: Stable opaque identifier for this mailbox state. Use a different ID for a different account.
+  WorkerMode:
+    Type: String
+    AllowedValues: [read_only, quarantine]
+    Default: read_only
+  ScheduleState:
+    Type: String
+    AllowedValues: [DISABLED, ENABLED]
+    Default: DISABLED
+
+Resources:
+  MailboxState:
+    Type: AWS::DynamoDB::Table
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      TableName: imap-sift-mailbox-state
+      DeletionProtectionEnabled: true
+      BillingMode: PAY_PER_REQUEST
+      TableClass: STANDARD
+      AttributeDefinitions:
+        - AttributeName: mailboxId
+          AttributeType: S
+      KeySchema:
+        - AttributeName: mailboxId
+          KeyType: HASH
+
+  WorkerLogs:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: /aws/lambda/imap-sift-worker
+      RetentionInDays: 30
+
+  WorkerRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: imap-sift-lambda-worker
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: lambda.amazonaws.com
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: WorkerAccess
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: ssm:GetParameter
+                Resource: !Sub 'arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter${ImapParameterName}'
+              - Effect: Allow
+                Action:
+                  - dynamodb:GetItem
+                  - dynamodb:PutItem
+                Resource: !GetAtt MailboxState.Arn
+              - Effect: Allow
+                Action:
+                  - logs:CreateLogStream
+                  - logs:PutLogEvents
+                Resource: !Sub 'arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:${WorkerLogs}:log-stream:*'
+
+  Worker:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: imap-sift-worker
+      CodeUri: dist/worker.zip
+      Runtime: python3.15
+      Handler: worker.handler
+      Architectures: [arm64]
+      MemorySize: 768
+      Timeout: 120
+      ReservedConcurrentExecutions: 1
+      Role: !GetAtt WorkerRole.Arn
+      LoggingConfig:
+        LogGroup: !Ref WorkerLogs
+      Environment:
+        Variables:
+          IMAP_PARAMETER_NAME: !Ref ImapParameterName
+          IMAP_HOST: !Ref ImapHost
+          IMAP_PORT: !Ref ImapPort
+          MAILBOX_ID: !Ref MailboxId
+          STATE_TABLE: !Ref MailboxState
+          WORKER_MODE: !Ref WorkerMode
+      AutoPublishAlias: live
+      AutoPublishAliasAllProperties: true
+      VersionDeletionPolicy: Retain
+
+  AsyncInvocation:
+    Type: AWS::Lambda::EventInvokeConfig
+    DependsOn: WorkerAliaslive
+    Properties:
+      FunctionName: !Ref Worker
+      Qualifier: live
+      MaximumEventAgeInSeconds: 120
+      MaximumRetryAttempts: 1
+
+  PollGroup:
+    Type: AWS::Scheduler::ScheduleGroup
+    Properties:
+      Name: imap-sift
+
+  PollRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: imap-sift-scheduler-invoke
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: scheduler.amazonaws.com
+            Action: sts:AssumeRole
+            Condition:
+              StringEquals:
+                aws:SourceAccount: !Ref AWS::AccountId
+              ArnEquals:
+                aws:SourceArn: !GetAtt PollGroup.Arn
+      Policies:
+        - PolicyName: InvokeLiveOnly
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: lambda:InvokeFunction
+                Resource: !Ref WorkerAliaslive
+
+  PollSchedule:
+    Type: AWS::Scheduler::Schedule
+    DependsOn: AsyncInvocation
+    Properties:
+      Name: imap-sift-poll
+      GroupName: !Ref PollGroup
+      ScheduleExpression: rate(10 minutes)
+      FlexibleTimeWindow:
+        Mode: 'OFF'
+      State: !Ref ScheduleState
+      Target:
+        Arn: !Ref WorkerAliaslive
+        RoleArn: !GetAtt PollRole.Arn
+        Input: '{}'
+        RetryPolicy:
+          MaximumEventAgeInSeconds: 60
+          MaximumRetryAttempts: 1
+
+Outputs:
+  LiveAliasArn:
+    Value: !Ref WorkerAliaslive
+  LogGroupName:
+    Value: !Ref WorkerLogs
+  StateTableName:
+    Value: !Ref MailboxState
+  ScheduleArn:
+    # Build the grouped ARN from the names without looking up the schedule.
+    Value: !Sub 'arn:${AWS::Partition}:scheduler:${AWS::Region}:${AWS::AccountId}:schedule/${PollGroup}/${PollSchedule}'
