@@ -60,6 +60,8 @@ Use the included skills with a coding agent to check your mail environment, adap
 
 The canonical skill folders are in [`skills/`](skills/). Per-skill symbolic links in `.agents/skills/` and `.claude/skills/` make the same sources available in a checkout to agents that discover those directories, including Codex, GitHub Copilot, and Claude Code. Open the repository in your agent and invoke the desired skill (for example, `$imap-sift-check-server` in Codex or `/imap-sift-check-server` in Claude Code), or describe your task. Keep user mail and credentials private throughout these workflows.
 
+For workflows with a local UI, you can ask the agent to translate the visible interface into your preferred language. The review and credential-generation interfaces can be localized in the Streamlit source while preserving the underlying data formats and label identifiers.
+
 For use from another project, install individual skills with a recent [GitHub CLI](https://cli.github.com/manual/gh_skill_install). Keep an imap-sift checkout available for the skill to consult.
 
 ```sh
@@ -118,7 +120,7 @@ The tool reads headers locally and produces aggregate JSON. It excludes individu
 
 ## Local LLM classification and review
 
-The optional LM Studio workflow currently uses Japanese-language classification prompts and fictional Japanese demo messages. The review interface is in English.
+The optional LM Studio workflow currently uses Japanese-language classification prompts and fictional Japanese demo messages. The review interface is in English by default. You can ask a coding agent to localize the visible interface in `tools/pilot_review_app.py` to your preferred language. Keep stored label and reason codes, database and manifest formats, and the original mail content intact.
 
 `marketing` means genuine first-party promotion by a legitimate business, including unsolicited promotion. Training combines `ham` and `marketing` into `keep`.
 

@@ -33,6 +33,8 @@ Register the parameter in Parameter Store before deploying. Supply its path to S
 
 Create or activate a local Python environment and start the [local JSON generator](../../tools/imap_credentials_app.py) from the repository root. The generator requires Streamlit and runs independently of the classifier and LM Studio.
 
+The generator's visible labels and help text can be localized to your preferred language in `tools/imap_credentials_app.py`. Preserve the JSON field names, validation rules, credential values, and private handling of credentials.
+
 ```sh
 python3.15 -m venv local/.venv-credentials
 source local/.venv-credentials/bin/activate
